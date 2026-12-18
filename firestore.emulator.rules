@@ -1,0 +1,45 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    match /users/{userId} {
+      allow get: if signedIn() && (userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      // Local test accounts can choose a role when they register.
+      allow create: if signedIn() && request.auth.uid == userId &&
+        request.resource.data.id == userId &&
+        request.resource.data.role in ['client', 'technician', 'admin'];
+    }
+
+    match /faultReports/{reportId} {
+      function canReadReport() {
+        return signedIn() && (resource.data.clientId == request.auth.uid ||
+          resource.data.technicianId == request.auth.uid || isAdmin());
+      }
+
+      function validStatusChange() {
+        return (resource.data.status == 'Pending' && request.resource.data.status == 'In Progress') ||
+          (resource.data.status == 'In Progress' && request.resource.data.status == 'Completed');
+      }
+
+      // Creation reads the document in a transaction to avoid duplicate reports.
+      allow get: if (signedIn() && resource == null) || canReadReport();
+      allow list: if canReadReport();
+      allow create: if signedIn() && request.resource.data.id == reportId &&
+        request.resource.data.clientId == request.auth.uid &&
+        request.resource.data.status == 'Pending' && request.resource.data.technicianId == null;
+      allow update: if (isAdmin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['technicianId', 'updatedAt'])) ||
+        (signedIn() && resource.data.technicianId == request.auth.uid && validStatusChange() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']));
+    }
+  }
+}
